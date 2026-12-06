@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   BootstrapSeedResult,
   GraphNode,
-  HarnessAgent,
+  GraphAgent,
   ProjectGraph,
   ProjectSpec,
 } from "./global";
@@ -12,7 +12,7 @@ import { useHarnessActivity } from "./harness/useHarnessActivity";
 import { useT } from "./i18n/LocaleContext";
 
 interface Props {
-  agent: HarnessAgent;
+  agent: GraphAgent;
   projectRoot: string | null;
   onOpenFile: (path: string) => void;
 }
@@ -262,7 +262,7 @@ export function AgentContextMap({ agent, projectRoot, onOpenFile }: Props) {
 
   const stageRef = useRef<HTMLDivElement>(null);
   const [panelOffsetByAgent, setPanelOffsetByAgent] = useState<
-    Record<HarnessAgent, { x: number; y: number }>
+    Record<GraphAgent, { x: number; y: number }>
   >({ claude: { x: 0, y: 0 }, cursor: { x: 0, y: 0 } });
   const panelOffset = panelOffsetByAgent[agent];
   const setPanelOffset = (next: { x: number; y: number }) => {
@@ -280,7 +280,9 @@ export function AgentContextMap({ agent, projectRoot, onOpenFile }: Props) {
   const agentRef = useRef(agent);
   agentRef.current = agent;
   useEffect(() => {
-    // Reset only the active agent's panel when its selected detail changes.
+    // Reset only the current agent's offset when its selection changes.
+    // Not in deps: `agent` — switching agents must NOT clear the other
+    // agent's stored offset.
     setPanelOffsetByAgent((prev) => ({
       ...prev,
       [agentRef.current]: { x: 0, y: 0 },
@@ -583,7 +585,7 @@ function BootstrapResultView({
 }: {
   result: BootstrapSeedResult;
   onOpenFile: (path: string) => void;
-  agent: HarnessAgent;
+  agent: GraphAgent;
 }) {
   const t = useT();
   const created = result.files.filter((f) => f.created);

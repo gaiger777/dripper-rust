@@ -141,7 +141,7 @@ function removeOneDriveFolder(
     .join("\n");
 }
 
-export function WorkPanel() {
+export function WorkPanel({ hidden = false }: { hidden?: boolean } = {}) {
   const t = useT();
   const [capabilities, setCapabilities] = useState<IntegrationCapability[]>([]);
   const [connections, setConnections] = useState<IntegrationConnection[]>([]);
@@ -512,6 +512,32 @@ export function WorkPanel() {
     }
   };
 
+  const resetSourceData = async (source: WorkSource) => {
+    const ok = window.confirm(
+      t("work.resetSourceConfirm", { source: SOURCE_LABELS[source] })
+    );
+    if (!ok) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const counts = await window.api.resetWorkSourceData(source);
+      await refresh();
+      setMessage(
+        t("work.resetSourceComplete", {
+          source: SOURCE_LABELS[source],
+          items: counts.items,
+          relations: counts.relations,
+          vectors: counts.vectors,
+          clusters: counts.clusters,
+        })
+      );
+    } catch (e) {
+      setMessage(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const sync = async (
     target: WorkSource | undefined,
     mode: SyncMode,
@@ -542,7 +568,7 @@ export function WorkPanel() {
   };
 
   return (
-    <div className="work-panel">
+    <div className="work-panel" style={hidden ? { display: "none" } : undefined}>
       <div className="work-panel-header">
         <span>{t("work.title")}</span>
         <div className="work-panel-header-actions">
@@ -693,6 +719,18 @@ export function WorkPanel() {
                     {item !== "onedrive" && (
                       <button disabled={!connection} onClick={() => disconnect(item)}>
                         {t("work.disconnect")}
+                      </button>
+                    )}
+                    {state?.lastSyncAt !== null && state?.lastSyncAt !== undefined && (
+                      <button
+                        className="danger"
+                        disabled={busy}
+                        onClick={() => resetSourceData(item)}
+                        title={t("work.resetSourceTip", {
+                          source: SOURCE_LABELS[item],
+                        })}
+                      >
+                        {t("work.reset")}
                       </button>
                     )}
                   </div>

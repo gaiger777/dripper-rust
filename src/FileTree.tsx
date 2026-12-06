@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -13,6 +14,7 @@ import {
   folderIconClass,
 } from "./fileIcons";
 import type { DirEntryInfo } from "./global";
+import { useT } from "./i18n/LocaleContext";
 
 const INDENT_BASE = 8;
 const INDENT_STEP = 8;
@@ -135,12 +137,14 @@ interface TreeNodeProps {
 }
 
 function TreeNode({ entry, depth }: TreeNodeProps) {
+  const t = useT();
   const ctx = useTreeContext();
   const expanded = ctx.expandedPaths.has(entry.path);
   const [children, setChildren] = useState<DirEntryInfo[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const rowRef = useRef<HTMLDivElement>(null);
+  const hasLoadedRef = useRef(false);
 
   const isSelected = ctx.selectedPath === entry.path;
   const isEditing =
@@ -153,10 +157,13 @@ function TreeNode({ entry, depth }: TreeNodeProps) {
   const isCreatingHere = isCreateTarget && expanded;
 
   const loadChildren = useCallback(async () => {
-    setLoading(true);
+    // Only show the "..." spinner on first expand. Background refreshes (manual
+    // or fs-watch driven) re-read silently so the tree doesn't flicker.
+    if (!hasLoadedRef.current) setLoading(true);
     try {
       const result = await window.api.readDir(entry.path);
       setChildren(result);
+      hasLoadedRef.current = true;
       setError(null);
     } catch (e) {
       setError(String(e));
@@ -209,7 +216,7 @@ function TreeNode({ entry, depth }: TreeNodeProps) {
       await window.api.rename(entry.path, target);
       ctx.bumpRefresh();
     } catch (e) {
-      alert(`Rename failed: ${e}`);
+      alert(t("tree.error.renameFailed", { error: String(e) }));
     } finally {
       ctx.setEditing(null);
     }
@@ -295,6 +302,7 @@ interface CreateInputRowProps {
 }
 
 function CreateInputRow({ parentPath, depth }: CreateInputRowProps) {
+  const t = useT();
   const ctx = useTreeContext();
   const isFolder = ctx.editing?.kind === "new-folder";
 
@@ -310,7 +318,7 @@ function CreateInputRow({ parentPath, depth }: CreateInputRowProps) {
       else await window.api.createFile(target);
       ctx.bumpRefresh();
     } catch (e) {
-      alert(`Create failed: ${e}`);
+      alert(t("tree.error.createFailed", { error: String(e) }));
     } finally {
       ctx.setEditing(null);
     }
@@ -335,12 +343,14 @@ interface RevealRequest {
 interface FileTreeProps {
   root: string;
   onFileOpen?: (path: string) => void;
+  onChangeRoot?: (path: string) => void;
   label?: string;
   treatMissingAsEmpty?: boolean;
   embedded?: boolean;
   revealRequest?: RevealRequest | null;
   onRevealActive?: () => void;
   revealDisabled?: boolean;
+  activePath?: string | null;
 }
 
 function ancestorsBetween(root: string, target: string): string[] {
@@ -366,13 +376,16 @@ interface MenuState {
 export function FileTree({
   root,
   onFileOpen,
+  onChangeRoot,
   label,
   treatMissingAsEmpty,
   embedded,
   revealRequest,
   onRevealActive,
   revealDisabled,
+  activePath,
 }: FileTreeProps) {
+  const t = useT();
   const [entries, setEntries] = useState<DirEntryInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
   const sharedSel = useContext(FileTreeSelectionContext);
@@ -396,6 +409,22 @@ export function FileTree({
       setSelectedEntryRaw(null);
     }
   }, [sharedSel, localPath]);
+
+  useEffect(() => {
+    if (sharedSel) return;
+    if (
+      activePath &&
+      (activePath === root || activePath.startsWith(root + "/"))
+    ) {
+      setSelectedEntryRaw({
+        name: basename(activePath),
+        path: activePath,
+        is_dir: false,
+      });
+    } else {
+      setSelectedEntryRaw(null);
+    }
+  }, [activePath, root, sharedSel]);
   const [editing, setEditing] = useState<EditingState>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
@@ -428,6 +457,16 @@ export function FileTree({
   }, [activeRevealPath, root, revealRequestTick]);
 
   const bumpRefresh = useCallback(() => setRefreshTick((t) => t + 1), []);
+
+  // External fs changes (files created/modified/deleted outside Dripper) under
+  // this root → re-read root + expanded dirs. bumpRefresh preserves expansion.
+  useEffect(() => {
+    return window.api.onFsChanged((paths) => {
+      if (paths.some((p) => p === root || p.startsWith(root + "/"))) {
+        bumpRefresh();
+      }
+    });
+  }, [root, bumpRefresh]);
 
   const toggleExpanded = useCallback((p: string, expanded: boolean) => {
     setExpandedPaths((s) => {
@@ -498,12 +537,12 @@ export function FileTree({
   }, [localPath, setSelectedEntry]);
 
   const runDelete = async (p: string) => {
-    if (!confirm(`Move to Trash?\n\n${p}`)) return;
+    if (!confirm(t("tree.confirm.trash", { path: p }))) return;
     try {
       await window.api.deletePath(p);
       bumpRefresh();
     } catch (e) {
-      alert(`Delete failed: ${e}`);
+      alert(t("tree.error.deleteFailed", { error: String(e) }));
     }
   };
 
@@ -530,6 +569,26 @@ export function FileTree({
   const rootName = root.split("/").filter(Boolean).pop() ?? root;
   const headerLabel = label ?? rootName;
 
+  const segments = useMemo(() => {
+    const parts = root.split("/").filter(Boolean);
+    return parts.map((name, i) => ({
+      name,
+      path: "/" + parts.slice(0, i + 1).join("/"),
+    }));
+  }, [root]);
+  const parentPath =
+    segments.length > 1
+      ? segments[segments.length - 2].path
+      : segments.length === 1
+        ? "/"
+        : null;
+
+  const breadcrumbRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = breadcrumbRef.current;
+    if (el) el.scrollLeft = el.scrollWidth;
+  }, [root]);
+
   const handleRootContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     setSelectedEntry(null);
@@ -540,11 +599,11 @@ export function FileTree({
     const parent = targetParentDir(entry);
     const items: MenuItem[] = [
       {
-        label: "New File",
+        label: t("tree.menu.newFile"),
         onClick: () => setEditing({ kind: "new-file", parentPath: parent }),
       },
       {
-        label: "New Folder",
+        label: t("tree.menu.newFolder"),
         onClick: () => setEditing({ kind: "new-folder", parentPath: parent }),
       },
     ];
@@ -552,26 +611,31 @@ export function FileTree({
       items.push({ separator: true });
       if (!entry.is_dir) {
         items.push({
-          label: "Open",
+          label: t("tree.menu.open"),
           onClick: () => onFileOpen?.(entry.path),
+        });
+      } else if (onChangeRoot) {
+        items.push({
+          label: t("tree.menu.openAsRoot"),
+          onClick: () => onChangeRoot(entry.path),
         });
       }
       items.push({
-        label: "Reveal in Finder",
+        label: t("tree.menu.revealInFinder"),
         onClick: () => window.api.revealInFinder(entry.path).catch(() => {}),
       });
       items.push({
-        label: "Copy Path",
+        label: t("tree.menu.copyPath"),
         onClick: () => navigator.clipboard.writeText(entry.path),
       });
       items.push({ separator: true });
       items.push({
-        label: "Rename",
+        label: t("tree.menu.rename"),
         shortcut: "F2",
         onClick: () => setEditing({ kind: "rename", path: entry.path }),
       });
       items.push({
-        label: "Delete",
+        label: t("tree.menu.delete"),
         shortcut: "⌫",
         onClick: () => runDelete(entry.path),
       });
@@ -600,14 +664,48 @@ export function FileTree({
           onClick={() => setSelectedEntry(null)}
           onContextMenu={handleRootContextMenu}
         >
-          <span>{headerLabel}</span>
+          {onChangeRoot ? (
+            <div
+              className="tree-nav"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="tree-breadcrumb" ref={breadcrumbRef}>
+                {segments.map((seg, i) => (
+                  <span key={seg.path} className="breadcrumb-item">
+                    {i > 0 && <span className="breadcrumb-sep">›</span>}
+                    <button
+                      className={
+                        "breadcrumb-seg" +
+                        (i === segments.length - 1 ? " current" : "")
+                      }
+                      title={seg.path}
+                      disabled={i === segments.length - 1}
+                      onClick={() => onChangeRoot(seg.path)}
+                    >
+                      {seg.name}
+                    </button>
+                  </span>
+                ))}
+              </div>
+              <button
+                className="breadcrumb-up"
+                title={t("explorer.parentFolder")}
+                disabled={!parentPath}
+                onClick={() => parentPath && onChangeRoot(parentPath)}
+              >
+                <i className="codicon codicon-arrow-up" />
+              </button>
+            </div>
+          ) : (
+            <span>{headerLabel}</span>
+          )}
           <div
             className="tree-actions"
             onClick={(e) => e.stopPropagation()}
           >
             {onRevealActive && (
               <button
-                title="Show active file in tree"
+                title={t("tree.action.revealActive")}
                 onClick={onRevealActive}
                 disabled={revealDisabled}
               >
@@ -615,7 +713,7 @@ export function FileTree({
               </button>
             )}
             <button
-              title="New File"
+              title={t("tree.menu.newFile")}
               onClick={() =>
                 setEditing({
                   kind: "new-file",
@@ -626,7 +724,7 @@ export function FileTree({
               <i className="codicon codicon-new-file" />
             </button>
             <button
-              title="New Folder"
+              title={t("tree.menu.newFolder")}
               onClick={() =>
                 setEditing({
                   kind: "new-folder",
@@ -636,7 +734,7 @@ export function FileTree({
             >
               <i className="codicon codicon-new-folder" />
             </button>
-            <button title="Refresh" onClick={bumpRefresh}>
+            <button title={t("tree.action.refresh")} onClick={bumpRefresh}>
               <i className="codicon codicon-refresh" />
             </button>
           </div>

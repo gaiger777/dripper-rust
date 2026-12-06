@@ -1,22 +1,40 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileTree, basename } from "./FileTree";
 import { TerminalTabs } from "./TerminalTabs";
-import { FileViewer } from "./FileViewer";
+import { FileViewer, type RevealTarget } from "./FileViewer";
+import { SearchPanel } from "./SearchPanel";
 import { TabBar } from "./TabBar";
 import { Resizer } from "./Resizer";
-import { GlobalPanel } from "./GlobalPanel";
-import { AgentContextMap } from "./AgentContextMap";
 import { WorkPanel } from "./WorkPanel";
+import { RemotePanel } from "./RemotePanel";
+import { RemoteTerminalView } from "./RemoteTerminalView";
 import { RelationView } from "./RelationView";
 import { WorkAgendaView } from "./WorkAgendaView";
-import type { HarnessAgent, RelationSearchResult } from "./global";
+import { Pulse } from "./studio/Pulse";
+import { JobDetail } from "./studio/JobDetail";
+import {
+  ActiveJobsSidebar,
+  scopeJobsByFolder,
+} from "./studio/ActiveJobsSidebar";
+import { SkillsInUseList } from "./studio/SkillsInUseList";
+import { MemoryFiles } from "./MemoryFiles";
+import { useJobs } from "./studio/useJobs";
+import { useJobHarnessSync } from "./studio/useJobHarnessSync";
+import { useCliProfiles } from "./cli/profiles";
+import type {
+  CliProfile,
+  DaemonSessionMeta,
+  RelationSearchResult,
+  SearchMatch,
+} from "./global";
 import dripperLogo from "./assets/dripper.svg";
 import { useLocale } from "./i18n/LocaleContext";
 import "./monaco-setup";
 import "./App.css";
 
-type SidebarView = "explorer" | "global" | "work";
-type MainView = "editor" | "global" | "work";
+type SidebarView = "studio" | "work" | "remote";
+type StudioSubView = "jobs" | "explorer";
+type MainView = "studio" | "editor" | "work";
 type WorkMainView = "agenda" | "graph";
 
 interface Tab {
@@ -27,52 +45,151 @@ interface Tab {
   loading: boolean;
 }
 
-const SIDEBAR_DEFAULT = 280;
-const SIDEBAR_MIN = 160;
+function commonAncestorDir(a: string, b: string): string {
+  const as = a.split("/");
+  const bs = b.split("/");
+  const common: string[] = [];
+  for (let i = 0; i < Math.min(as.length, bs.length); i++) {
+    if (as[i] !== bs[i]) break;
+    common.push(as[i]);
+  }
+  return common.join("/") || "/";
+}
+
+const SIDEBAR_DEFAULT = 320;
+const SIDEBAR_MIN = 240;
 const SIDEBAR_MAX = 600;
 const PANE_MIN = 240;
+const EXPLORER_ROOT_KEY = "dripper.explorerRoot";
 
 export default function App() {
   const { locale, setLocale, t } = useLocale();
-  const [root, setRoot] = useState<string | null>(null);
+  const [root, setRoot] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(EXPLORER_ROOT_KEY);
+    } catch {
+      return null;
+    }
+  });
   const [tabs, setTabs] = useState<Tab[]>([]);
+  const tabsRef = useRef<Tab[]>([]);
+  tabsRef.current = tabs;
   const [activePath, setActivePath] = useState<string | null>(null);
   const [sidebarVisible, setSidebarVisible] = useState(true);
-  const [sidebarView, setSidebarView] = useState<SidebarView>("explorer");
-  const [mainView, setMainView] = useState<MainView>("editor");
+  const [sidebarView, setSidebarView] = useState<SidebarView>("studio");
+  const [remoteSession, setRemoteSession] = useState<DaemonSessionMeta | null>(
+    null
+  );
+  // Bumped each time the remote relay reconnects, so the open remote terminal
+  // remounts and re-attaches to its (host-side surviving) daemon session.
+  const [remoteReconnectTick, setRemoteReconnectTick] = useState(0);
+  const [studioSubView, setStudioSubView] = useState<StudioSubView>("jobs");
+  const [mainView, setMainView] = useState<MainView>("studio");
   const [workMainView, setWorkMainView] = useState<WorkMainView>("agenda");
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT);
   const [editorWidth, setEditorWidth] = useState<number | null>(null);
   const [relationResult, setRelationResult] = useState<RelationSearchResult | null>(null);
-  const [agent, setAgent] = useState<HarnessAgent>("claude");
   const [revealRequest, setRevealRequest] = useState<{ path: string; tick: number } | null>(null);
-  const [globalMounted, setGlobalMounted] = useState(false);
+  const [explorerSearchActive, setExplorerSearchActive] = useState(false);
+  const [searchReveal, setSearchReveal] = useState<
+    (RevealTarget & { path: string }) | null
+  >(null);
+  const [activeProfile, setActiveProfile] = useState<CliProfile | null>(null);
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [viewingJobId, setViewingJobId] = useState<string | null>(null);
+  const [showAllFolders, setShowAllFolders] = useState(false);
+
+  const { profiles, loading: profilesLoading, save: saveProfile, remove: removeProfile } =
+    useCliProfiles();
+  const jobs = useJobs();
+  useJobHarnessSync(profiles, root);
+
+  // Dismiss the static boot splash (in index.html) once the first launch
+  // finishes loading. The 400ms floor keeps it from flashing on warm starts.
+  useEffect(() => {
+    if (profilesLoading) return;
+    const splash = document.getElementById("splash");
+    if (!splash) return;
+    const fade = window.setTimeout(() => {
+      splash.classList.add("hide");
+      const remove = window.setTimeout(() => splash.remove(), 400);
+      splash.addEventListener("transitionend", () => {
+        window.clearTimeout(remove);
+        splash.remove();
+      });
+    }, 400);
+    return () => window.clearTimeout(fade);
+  }, [profilesLoading]);
 
   const workspaceRef = useRef<HTMLDivElement>(null);
   const editorPaneRef = useRef<HTMLElement>(null);
 
   const openFolder = async () => {
     const result = await window.api.openDirectory();
-    if (result) {
-      setRoot(result);
-      await window.api.setProjectRoot(result);
-    }
+    if (result) setRoot(result);
   };
 
   const revealActiveFile = useCallback(() => {
     if (!activePath) return;
+    if (root && activePath !== root && !activePath.startsWith(root + "/")) {
+      const ancestor = commonAncestorDir(root, activePath);
+      if (ancestor !== root) setRoot(ancestor);
+    }
     setRevealRequest((r) => ({ path: activePath, tick: (r?.tick ?? 0) + 1 }));
+  }, [activePath, root]);
+
+  useEffect(() => {
+    if (!activePath) setRevealRequest(null);
   }, [activePath]);
+
+  // Remount the open remote terminal when the relay reconnects so it re-attaches.
+  useEffect(
+    () =>
+      window.api.onRemoteConnectState((info) => {
+        if (info.state === "connected") setRemoteReconnectTick((n) => n + 1);
+        else if (info.state === "disconnected") setRemoteSession(null);
+      }),
+    []
+  );
+
+  // Forward the OS "network back" signal so the host re-joins the relay (and a
+  // reconnecting client retries) immediately, instead of leaving the share
+  // unreachable for up to ~a minute after a blip.
+  useEffect(() => {
+    const onOnline = () => void window.api.remoteNetworkOnline();
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, []);
 
   useEffect(() => {
     void window.api.setProjectRoot(root);
+    try {
+      if (root) localStorage.setItem(EXPLORER_ROOT_KEY, root);
+      else localStorage.removeItem(EXPLORER_ROOT_KEY);
+    } catch {
+      // localStorage may be unavailable in some sandboxed contexts
+    }
   }, [root]);
 
+  // Drop a restored root that no longer exists on disk.
   useEffect(() => {
-    if (mainView === "global") setGlobalMounted(true);
-  }, [mainView]);
+    if (!root) return;
+    let cancelled = false;
+    void window.api.pathExists(root).then((ok) => {
+      if (!cancelled && !ok) setRoot(null);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const openFileTab = useCallback(async (path: string) => {
+  const [mdPreviewNonce, setMdPreviewNonce] = useState<Record<string, number>>({});
+
+  const openFileTab = useCallback(async (path: string, opts?: { preview?: boolean }) => {
+    if (opts?.preview) {
+      setMdPreviewNonce((n) => ({ ...n, [path]: (n[path] ?? 0) + 1 }));
+    }
     setMainView("editor");
     let alreadyOpen = false;
     setTabs((prev) => {
@@ -113,6 +230,55 @@ export default function App() {
     }
   }, []);
 
+  // Reload open tabs when their file changes on disk externally. Clean tabs
+  // reload silently (VS Code behavior); dirty tabs are left untouched so the
+  // user's unsaved edits aren't clobbered. A self-write echoes back here but
+  // is a no-op since the new content already equals the tab's content.
+  useEffect(() => {
+    return window.api.onFsChanged((paths) => {
+      const changed = new Set(paths);
+      for (const tab of tabsRef.current) {
+        if (!changed.has(tab.path)) continue;
+        if (tab.loading || tab.error) continue;
+        if (tab.content !== tab.savedContent) continue;
+        void window.api
+          .readFileText(tab.path)
+          .then((content) =>
+            setTabs((prev) =>
+              prev.map((x) =>
+                x.path === tab.path &&
+                x.content === x.savedContent &&
+                x.content !== content
+                  ? { ...x, content, savedContent: content }
+                  : x
+              )
+            )
+          )
+          .catch((e) =>
+            setTabs((prev) =>
+              prev.map((x) =>
+                x.path === tab.path ? { ...x, error: String(e) } : x
+              )
+            )
+          );
+      }
+    });
+  }, []);
+
+  const openSearchMatch = useCallback(
+    (path: string, m: SearchMatch) => {
+      void openFileTab(path);
+      setSearchReveal((prev) => ({
+        path,
+        line: m.line,
+        col: m.col,
+        len: m.len,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+    },
+    [openFileTab]
+  );
+
   const updateTabContent = useCallback((path: string, value: string) => {
     setTabs((prev) =>
       prev.map((t) => (t.path === path ? { ...t, content: value } : t))
@@ -132,37 +298,35 @@ export default function App() {
           )
         );
       } catch (e) {
-        alert(`Save failed: ${e}`);
+        alert(t("editor.saveFailed", { err: String(e) }));
       }
     },
-    [tabs]
+    [tabs, t]
   );
 
   const closeTab = useCallback(
     (path: string) => {
       const tab = tabs.find((t) => t.path === path);
       if (tab && tab.content !== tab.savedContent && !tab.error && !tab.loading) {
-        const ok = confirm(
-          `${basename(path)} has unsaved changes. Close without saving?`
-        );
+        const ok = confirm(t("editor.unsavedConfirm", { name: basename(path) }));
         if (!ok) return;
       }
-      setTabs((prev) => {
-        const idx = prev.findIndex((t) => t.path === path);
-        if (idx < 0) return prev;
-        const next = prev.filter((t) => t.path !== path);
-        if (path === activePath) {
-          const fallback = next[idx] ?? next[idx - 1] ?? null;
-          setActivePath(fallback ? fallback.path : null);
-          if (!fallback) {
-            if (sidebarView === "global") setMainView("global");
-            else if (sidebarView === "work") setMainView("work");
-          }
+      const idx = tabs.findIndex((t) => t.path === path);
+      if (idx < 0) return;
+      const next = tabs.filter((t) => t.path !== path);
+      setTabs(next);
+      if (path === activePath) {
+        const fallback = next[idx] ?? next[idx - 1] ?? null;
+        setActivePath(fallback ? fallback.path : null);
+        if (!fallback) {
+          if (sidebarView === "work") setMainView("work");
+          else if (sidebarView === "studio" && studioSubView === "explorer")
+            setMainView("editor");
+          else setMainView("studio");
         }
-        return next;
-      });
+      }
     },
-    [activePath, sidebarView, tabs]
+    [activePath, sidebarView, studioSubView, tabs, t]
   );
 
   useEffect(() => {
@@ -182,10 +346,6 @@ export default function App() {
         e.preventDefault();
         setSidebarVisible((v) => !v);
       } else if (e.key === "Escape") {
-        // Pressing ESC switches Chromium into keyboard-mode for the
-        // currently focused element, so any button still holding focus
-        // from a prior mouse click will start matching :focus-visible.
-        // Drop focus on ESC so the ring goes away — matches VS Code.
         const active = document.activeElement;
         if (
           active instanceof HTMLElement &&
@@ -232,6 +392,130 @@ export default function App() {
     !activeTab.error &&
     activeTab.content !== activeTab.savedContent;
 
+  const sidebarContent = useMemo(() => {
+    if (sidebarView === "studio") {
+      return (
+        <>
+          <div className="studio-subtabs" role="tablist">
+            <button
+              role="tab"
+              aria-selected={studioSubView === "jobs"}
+              className={`studio-subtab${studioSubView === "jobs" ? " active" : ""}`}
+              onClick={() => {
+                setStudioSubView("jobs");
+                setMainView("studio");
+              }}
+              title={t("studio.sub.jobs.tip")}
+            >
+              <i className="codicon codicon-list-unordered" />
+              <span>{t("studio.sub.jobs")}</span>
+            </button>
+            <button
+              role="tab"
+              aria-selected={studioSubView === "explorer"}
+              className={`studio-subtab${studioSubView === "explorer" ? " active" : ""}`}
+              onClick={() => {
+                setStudioSubView("explorer");
+                setMainView("editor");
+              }}
+              title={t("sidebar.tab.explorer")}
+            >
+              <i className="codicon codicon-files" />
+              <span>{t("sidebar.tab.explorer")}</span>
+            </button>
+          </div>
+          {studioSubView === "jobs" ? (
+            <>
+              <ActiveJobsSidebar
+                jobs={jobs.jobs}
+                profiles={profiles}
+                projectRoot={root}
+                selectedJobId={viewingJobId}
+                showAllFolders={showAllFolders}
+                onShowAllFoldersChange={setShowAllFolders}
+                onSelectJob={(id) => {
+                  setViewingJobId(id);
+                  if (id) {
+                    setSelectedJobId(id);
+                    setMainView("studio");
+                  }
+                }}
+                onClear={() => void jobs.clear()}
+                onDelete={(id) => void jobs.remove(id)}
+                onDeleteMany={(ids) => void jobs.removeMany(ids)}
+                onUpdateDispatch={jobs.updateDispatch}
+                onOpenFile={(path) => void openFileTab(path, { preview: true })}
+              />
+              <SkillsInUseList
+                profiles={profiles}
+                projectRoot={root}
+                onOpen={openFileTab}
+              />
+              <MemoryFiles
+                projectRoot={root}
+                onOpenFile={(path) => void openFileTab(path)}
+              />
+            </>
+          ) : (
+            <>
+              <div className="sidebar-header">
+                <span>{t("sidebar.tab.explorer")}</span>
+                <button
+                  className="sidebar-action"
+                  onClick={openFolder}
+                >
+                  {t("sidebar.openFolder")}
+                </button>
+              </div>
+              {root ? (
+                <>
+                  <SearchPanel
+                    root={root}
+                    onOpenFile={(p) => void openFileTab(p)}
+                    onOpenMatch={openSearchMatch}
+                    onActiveChange={setExplorerSearchActive}
+                  />
+                  <div
+                    className={`explorer-tree-host${
+                      explorerSearchActive ? " hidden" : ""
+                    }`}
+                  >
+                    <FileTree
+                      root={root}
+                      onFileOpen={openFileTab}
+                      onChangeRoot={setRoot}
+                      revealRequest={revealRequest}
+                      onRevealActive={revealActiveFile}
+                      revealDisabled={!activePath}
+                      activePath={activePath}
+                    />
+                  </div>
+                </>
+              ) : (
+                <div className="empty">{t("sidebar.noFolder")}</div>
+              )}
+            </>
+          )}
+        </>
+      );
+    }
+    return null;
+  }, [
+    sidebarView,
+    studioSubView,
+    jobs,
+    profiles,
+    viewingJobId,
+    root,
+    openFileTab,
+    openSearchMatch,
+    explorerSearchActive,
+    t,
+    revealRequest,
+    revealActiveFile,
+    activePath,
+  ]);
+
   return (
     <div className="app">
       <header className="titlebar">
@@ -250,6 +534,7 @@ export default function App() {
             ? `${activeDirty ? "● " : ""}${basename(activeTab.path)}`
             : t("app.title")}
         </div>
+        <div className="titlebar-spacer" />
       </header>
       <div className="workspace" ref={workspaceRef}>
         {sidebarVisible && (
@@ -258,26 +543,13 @@ export default function App() {
               <div className="sidebar-tabs" role="tablist">
                 <button
                   role="tab"
-                  aria-selected={sidebarView === "explorer"}
-                  className={`sidebar-tab${sidebarView === "explorer" ? " active" : ""}`}
+                  aria-selected={sidebarView === "studio"}
+                  className={`sidebar-tab${sidebarView === "studio" ? " active" : ""}`}
                   onClick={() => {
-                    setSidebarView("explorer");
-                    setMainView("editor");
+                    setSidebarView("studio");
+                    setMainView(studioSubView === "explorer" ? "editor" : "studio");
                   }}
-                  title={t("sidebar.tab.explorer")}
-                >
-                  <i className="codicon codicon-files" />
-                  <span>{t("sidebar.tab.explorer")}</span>
-                </button>
-                <button
-                  role="tab"
-                  aria-selected={sidebarView === "global"}
-                  className={`sidebar-tab${sidebarView === "global" ? " active" : ""}`}
-                  onClick={() => {
-                    setSidebarView("global");
-                    setMainView("global");
-                  }}
-                  title={t("sidebar.tab.studio.tooltip")}
+                  title={t("studio.tabTip")}
                 >
                   <i className="codicon codicon-rocket" />
                   <span>{t("sidebar.tab.studio")}</span>
@@ -295,45 +567,29 @@ export default function App() {
                   <i className="codicon codicon-graph" />
                   <span>{t("sidebar.tab.work")}</span>
                 </button>
+                <button
+                  role="tab"
+                  aria-selected={sidebarView === "remote"}
+                  className={`sidebar-tab${sidebarView === "remote" ? " active" : ""}`}
+                  onClick={() => setSidebarView("remote")}
+                  title={t("remote.title")}
+                >
+                  <i className="codicon codicon-remote" />
+                  <span>{t("remote.tab")}</span>
+                </button>
               </div>
-              {sidebarView === "explorer" ? (
-                <>
-                  <div className="sidebar-header">
-                    <span>{t("sidebar.tab.explorer")}</span>
-                    <button
-                      className="sidebar-action"
-                      onClick={openFolder}
-                      title={t("sidebar.openFolder")}
-                    >
-                      {t("sidebar.openFolder")}
-                    </button>
-                  </div>
-                  {root ? (
-                    <FileTree
-                      root={root}
-                      onFileOpen={openFileTab}
-                      revealRequest={revealRequest}
-                      onRevealActive={revealActiveFile}
-                      revealDisabled={!activePath}
-                    />
-                  ) : (
-                    <div className="empty">{t("sidebar.noFolder")}</div>
-                  )}
-                </>
-              ) : sidebarView === "global" ? (
-                <GlobalPanel
-                  agent={agent}
-                  onAgentChange={setAgent}
-                  projectRoot={root}
-                  onOpenFile={openFileTab}
-                  revealRequest={revealRequest}
-                  onRevealActive={revealActiveFile}
-                  revealDisabled={!activePath}
-                />
-              ) : (
-                <WorkPanel />
+              {sidebarContent}
+              {/* Always mounted so the WORK panel loads once at startup and
+                  survives sidebar tab switches; hidden via display only. */}
+              <WorkPanel hidden={sidebarView !== "work"} />
+              {sidebarView === "remote" && (
+                <RemotePanel open={remoteSession} onOpen={setRemoteSession} />
               )}
-              <div className="sidebar-footer" role="group" aria-label={t("sidebar.lang.label")}>
+              <div
+                className="sidebar-footer"
+                role="group"
+                aria-label={t("sidebar.lang.label")}
+              >
                 <span className="sidebar-footer-label">{t("sidebar.lang.label")}</span>
                 <div className="sidebar-lang-toggle">
                   <button
@@ -365,58 +621,135 @@ export default function App() {
               : undefined
           }
         >
-          {mainView === "work" && (
-            <>
-              <div className="work-main-tabs" role="tablist">
-                <button
-                  role="tab"
-                  aria-selected={workMainView === "agenda"}
-                  className={`work-main-tab${workMainView === "agenda" ? " active" : ""}`}
-                  onClick={() => setWorkMainView("agenda")}
-                >
-                  <i className="codicon codicon-checklist" />
-                  <span>Agenda</span>
-                </button>
-                <button
-                  role="tab"
-                  aria-selected={workMainView === "graph"}
-                  className={`work-main-tab${workMainView === "graph" ? " active" : ""}`}
-                  onClick={() => setWorkMainView("graph")}
-                >
-                  <i className="codicon codicon-graph" />
-                  <span>Similarity</span>
-                </button>
-              </div>
-              <div className="editor-body work-graph-host">
-                {workMainView === "agenda" ? (
-                  <WorkAgendaView
-                    onRelationFound={(result) => {
-                      setRelationResult(result);
-                      setWorkMainView("graph");
-                    }}
-                  />
-                ) : (
-                  <RelationView
-                    result={relationResult}
-                    onClear={() => setRelationResult(null)}
-                  />
-                )}
-              </div>
-            </>
-          )}
-          {globalMounted && (
+          {mainView === "studio" && (
             <div
               className="editor-pane-global"
               style={{
-                display: mainView === "global" ? "flex" : "none",
+                display: "flex",
                 flexDirection: "column",
                 flex: 1,
                 minHeight: 0,
               }}
             >
-              <AgentContextMap agent={agent} projectRoot={root} onOpenFile={openFileTab} />
+              {root ? (
+                (() => {
+                  const detailJob =
+                    viewingJobId
+                      ? jobs.jobs.find((j) => j.id === viewingJobId) ?? null
+                      : null;
+                  return (
+                    <>
+                      <div
+                        style={{
+                          display: detailJob ? "none" : "flex",
+                          flexDirection: "column",
+                          flex: 1,
+                          minHeight: 0,
+                        }}
+                      >
+                        <Pulse
+                          projectRoot={root}
+                          profiles={profiles}
+                          jobs={scopeJobsByFolder(
+                            jobs.jobs,
+                            root,
+                            showAllFolders
+                          )}
+                          selectedJobId={selectedJobId}
+                          showAllFolders={showAllFolders}
+                        />
+                      </div>
+                      {detailJob && (
+                        <JobDetail
+                          job={detailJob}
+                          profiles={profiles}
+                          projectRoot={root}
+                          onBack={() => {
+                            setViewingJobId(null);
+                            setSelectedJobId(null);
+                          }}
+                          onOpenFile={(path) =>
+                            void openFileTab(path, { preview: true })
+                          }
+                        />
+                      )}
+                    </>
+                  );
+                })()
+              ) : (
+                <div className="empty editor-empty">
+                  <div className="editor-empty-title">{t("studio.empty.title")}</div>
+                  <div className="editor-empty-hint">
+                    <button className="acm-btn primary" onClick={openFolder}>
+                      {t("sidebar.openFolder")}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
+          {/* Always mounted so JIRA/Confluence/Files load once at startup and
+              survive tab switches; visibility is toggled with display only. */}
+          <div
+            className="editor-pane-work"
+            style={{
+              display: mainView === "work" ? "flex" : "none",
+              flexDirection: "column",
+              flex: 1,
+              minHeight: 0,
+            }}
+          >
+            <div className="work-main-tabs" role="tablist">
+              <button
+                role="tab"
+                aria-selected={workMainView === "agenda"}
+                className={`work-main-tab${workMainView === "agenda" ? " active" : ""}`}
+                onClick={() => setWorkMainView("agenda")}
+              >
+                <i className="codicon codicon-checklist" />
+                <span>{t("work.tab.agenda")}</span>
+              </button>
+              <button
+                role="tab"
+                aria-selected={workMainView === "graph"}
+                className={`work-main-tab${workMainView === "graph" ? " active" : ""}`}
+                onClick={() => setWorkMainView("graph")}
+              >
+                <i className="codicon codicon-graph" />
+                <span>{t("work.tab.similarity")}</span>
+              </button>
+            </div>
+            <div className="editor-body work-graph-host">
+              <div
+                style={{
+                  display: workMainView === "agenda" ? "flex" : "none",
+                  flex: 1,
+                  minWidth: 0,
+                  height: "100%",
+                }}
+              >
+                <WorkAgendaView
+                  onRelationFound={(result) => {
+                    setRelationResult(result);
+                    setWorkMainView("graph");
+                  }}
+                />
+              </div>
+              <div
+                style={{
+                  display: workMainView === "graph" ? "flex" : "none",
+                  flex: 1,
+                  minWidth: 0,
+                  height: "100%",
+                }}
+              >
+                <RelationView
+                  result={relationResult}
+                  onClear={() => setRelationResult(null)}
+                />
+              </div>
+            </div>
+          </div>
           {mainView === "editor" && (
             <>
               <TabBar
@@ -431,27 +764,36 @@ export default function App() {
               />
               <div className="editor-body">
                 {activeTab ? (
-              activeTab.error ? (
-                <div className="viewer-error">
-                  <div className="viewer-error-path">{activeTab.path}</div>
-                  {activeTab.error}
-                </div>
-              ) : activeTab.loading ? (
-                <div className="empty">Loading…</div>
-              ) : (
-                <FileViewer
-                  path={activeTab.path}
-                  content={activeTab.content}
-                  onChange={(v) => updateTabContent(activeTab.path, v)}
-                />
-              )
-            ) : (
-              <div className="empty editor-empty">
-                <div className="editor-empty-title">Dripper</div>
-                <div className="editor-empty-hint">
-                  Open a folder, then click a file to start editing.
-                </div>
-              </div>
+                  activeTab.error ? (
+                    <div className="viewer-error">
+                      <div className="viewer-error-path">{activeTab.path}</div>
+                      {activeTab.error}
+                    </div>
+                  ) : activeTab.loading ? (
+                    <div className="empty">{t("editor.loading")}</div>
+                  ) : (
+                    <FileViewer
+                      key={`${activeTab.path}:${mdPreviewNonce[activeTab.path] ?? 0}`}
+                      path={activeTab.path}
+                      content={activeTab.content}
+                      onChange={(v) => updateTabContent(activeTab.path, v)}
+                      onOpenFile={(p) => void openFileTab(p)}
+                      reveal={
+                        searchReveal && searchReveal.path === activeTab.path
+                          ? searchReveal
+                          : null
+                      }
+                    />
+                  )
+                ) : (
+                  <div className="empty editor-empty">
+                    <div className="editor-empty-title">
+                      {t("editor.empty.noFile")}
+                    </div>
+                    <div className="editor-empty-hint">
+                      {t("editor.empty.hint")}
+                    </div>
+                  </div>
                 )}
               </div>
             </>
@@ -464,25 +806,70 @@ export default function App() {
         />
         <section className="terminal-pane">
           {root ? (
-            <TerminalTabs root={root} />
+            <>
+              {/* Local terminals stay mounted (hidden) while a remote session is
+                  open — unmounting would kill their daemon sessions. */}
+              <div
+                className={`terminal-pane-local${
+                  remoteSession ? " hidden" : ""
+                }`}
+              >
+                <TerminalTabs
+                  root={root}
+                  profiles={profiles}
+                  loading={profilesLoading}
+                  save={saveProfile}
+                  remove={removeProfile}
+                  onChangeRoot={setRoot}
+                  onActiveProfileChange={setActiveProfile}
+                  onCreateJob={jobs.create}
+                  onUpdateDispatch={jobs.updateDispatch}
+                  onJobCreated={(id) => {
+                    setSelectedJobId(id);
+                    setViewingJobId(null);
+                  }}
+                />
+              </div>
+              {remoteSession && (
+                <RemoteTerminalView
+                  session={remoteSession}
+                  reconnectTick={remoteReconnectTick}
+                  onClose={() => setRemoteSession(null)}
+                />
+              )}
+            </>
           ) : (
             <>
               <div className="panel-header">
-                <span className="panel-title">TERMINAL</span>
+                <span className="panel-title">{t("terminal.title")}</span>
               </div>
               <div className="panel-body">
-                <div className="empty">Open a folder to start the terminal</div>
+                <div className="empty">{t("terminal.empty")}</div>
               </div>
             </>
           )}
         </section>
       </div>
       <footer className="statusbar">
-        <span className="statusbar-item">{root ?? "No folder"}</span>
+        <span className="statusbar-item">{root ?? t("statusbar.noFolder")}</span>
+        <button
+          className="statusbar-action"
+          onClick={openFolder}
+          aria-label={t("sidebar.openFolder")}
+        >
+          <i className="codicon codicon-folder-opened" />
+          <span>{t("sidebar.openFolder")}</span>
+        </button>
         <span className="statusbar-spacer" />
-        {activeDirty && <span className="statusbar-item">● Modified</span>}
+        {activeDirty && (
+          <span className="statusbar-item">{t("statusbar.modified")}</span>
+        )}
         <span className="statusbar-item">
-          {activeTab ? activeTab.path : "—"}
+          {activeProfile
+            ? activeProfile.label === activeProfile.cmd
+              ? activeProfile.label
+              : `${activeProfile.label} · ${activeProfile.cmd}`
+            : "—"}
         </span>
       </footer>
     </div>

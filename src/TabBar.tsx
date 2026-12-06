@@ -1,3 +1,5 @@
+import { useT } from "./i18n/LocaleContext";
+
 interface TabInfo {
   path: string;
   name: string;
@@ -12,32 +14,33 @@ interface Props {
 }
 
 export function TabBar({ tabs, activePath, onSelect, onClose }: Props) {
+  const t = useT();
   if (tabs.length === 0) return null;
   return (
     <div className="tab-bar">
-      {tabs.map((t) => {
-        const isActive = t.path === activePath;
+      {tabs.map((tab) => {
+        const isActive = tab.path === activePath;
         return (
           <div
-            key={t.path}
+            key={tab.path}
             className={
-              "tab" + (isActive ? " active" : "") + (t.dirty ? " dirty" : "")
+              "tab" + (isActive ? " active" : "") + (tab.dirty ? " dirty" : "")
             }
-            onClick={() => onSelect(t.path)}
+            onClick={() => onSelect(tab.path)}
             onAuxClick={(e) => {
-              if (e.button === 1) onClose(t.path);
+              if (e.button === 1) onClose(tab.path);
             }}
-            title={t.path}
+            title={tab.path}
           >
-            <span className="tab-name">{t.name}</span>
+            <span className="tab-name">{tab.name}</span>
             <button
               className="tab-close"
               onClick={(e) => {
                 e.stopPropagation();
-                onClose(t.path);
+                onClose(tab.path);
               }}
-              aria-label="Close tab"
-              title="Close (⌘W)"
+              aria-label={t("tab.close")}
+              title={t("tab.closeTip")}
             >
               <span className="tab-close-x codicon codicon-close" />
               <span className="tab-close-dot codicon codicon-circle-filled" />

@@ -1,0 +1,13 @@
+@font-face {
+  font-family: "D2Coding";
+  font-style: normal;
+  font-weight: 400;
+  src: url("../node_modules/d2coding/fonts/d2coding-full.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "D2Coding";
+  font-style: normal;
+  font-weight: 700;
+  src: url("../node_modules/d2coding/fonts/d2coding-bold-full.woff2") format("woff2");
+}

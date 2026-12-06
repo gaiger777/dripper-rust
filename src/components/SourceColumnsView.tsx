@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useT } from "../i18n/LocaleContext";
 import type {
   AgendaSectionKey,
   SourceFilter,
   WorkItem,
+  WorkSource,
 } from "../global";
 import {
   ConfluenceDetailPanel,
@@ -55,7 +57,7 @@ export interface SourceColumnsViewProps {
   selectedIds?: Set<string>;
   onToggleSelect?: (id: string) => void;
   onClearSelection?: () => void;
-  onRelation?: () => void;
+  onRelation?: (itemIds: string[], sources: WorkSource[] | null) => void;
   relationBusy?: boolean;
   onOpen: (url: string) => Promise<void>;
 }
@@ -316,9 +318,9 @@ export function SourceColumnsView({
           if (expandedKey && expandedKey !== key) return null;
           const col = columns[key];
           const isSelectable = selectableSet.has(key);
-          const selectedInColumn = isSelectable
-            ? col.itemIds.filter((id) => selectedIds?.has(id)).length
-            : 0;
+          const selectedIdsInColumn = isSelectable
+            ? col.itemIds.filter((id) => selectedIds?.has(id))
+            : [];
           return (
             <SourceColumn
               key={key}
@@ -327,10 +329,14 @@ export function SourceColumnsView({
               column={col}
               selectable={isSelectable}
               selectedIds={selectedIds}
-              selectedInColumn={selectedInColumn}
+              selectedInColumn={selectedIdsInColumn.length}
               onToggleSelect={onToggleSelect}
               onClearSelection={onClearSelection}
-              onRelation={onRelation}
+              onRelation={
+                onRelation
+                  ? () => onRelation(selectedIdsInColumn, [key])
+                  : undefined
+              }
               relationBusy={relationBusy}
               onOpen={onOpen}
               onSearchChange={(v) => setSearch(key, v)}
@@ -405,6 +411,7 @@ function SourceColumn({
   expanded,
   onToggleExpand,
 }: SourceColumnProps) {
+  const t = useT();
   return (
     <section className="source-column">
       <header className="source-column-header">
@@ -413,7 +420,7 @@ function SourceColumn({
             type="button"
             className="source-column-nav source-column-expand"
             onClick={onToggleExpand}
-            title={expanded ? "Collapse" : "Expand"}
+            title={expanded ? t("source.column.collapse") : t("source.column.expand")}
           >
             {expanded ? "⤡" : "⤢"}
           </button>
@@ -429,7 +436,7 @@ function SourceColumn({
               className="source-column-relation"
               onClick={onRelation}
               disabled={selectedInColumn === 0 || relationBusy}
-              title="Find related items"
+              title={t("source.column.findRelated")}
             >
               {relationBusy ? (
                 <>
@@ -437,10 +444,10 @@ function SourceColumn({
                     className="codicon codicon-loading codicon-modifier-spin"
                     aria-hidden
                   />
-                  <span style={{ marginLeft: 4 }}>Searching…</span>
+                  <span style={{ marginLeft: 4 }}>{t("source.column.searching")}</span>
                 </>
               ) : (
-                `Similarity (${selectedInColumn})`
+                t("source.column.similarity", { n: selectedInColumn })
               )}
             </button>
             {selectedInColumn > 0 && onClearSelection && (
@@ -448,9 +455,9 @@ function SourceColumn({
                 type="button"
                 className="source-column-relation source-column-relation-clear"
                 onClick={onClearSelection}
-                title="Clear selection"
+                title={t("source.column.clearSelection")}
               >
-                Clear
+                {t("source.column.clear")}
               </button>
             )}
           </>
@@ -467,7 +474,7 @@ function SourceColumn({
           type="button"
           className="source-column-nav"
           onClick={onScrollTop}
-          title="Scroll to top"
+          title={t("source.column.scrollTop")}
         >
           ↑
         </button>
@@ -476,7 +483,11 @@ function SourceColumn({
           className="source-column-nav"
           onClick={onScrollBottom}
           disabled={column.hasMore}
-          title={column.hasMore ? "Loading more — bottom available after all loaded" : "Scroll to bottom"}
+          title={
+            column.hasMore
+              ? t("source.column.scrollBottomBlocked")
+              : t("source.column.scrollBottom")
+          }
         >
           ↓
         </button>
@@ -492,16 +503,16 @@ function SourceColumn({
               onSearchSubmit();
             }
           }}
-          placeholder={`Filter ${label} — Enter to search`}
+          placeholder={t("source.column.filterPlaceholder", { label })}
         />
         <button
           type="button"
           className="source-column-search-btn"
           onClick={onSearchSubmit}
           disabled={column.loading}
-          title="Search"
+          title={t("source.column.search")}
         >
-          Search
+          {t("source.column.search")}
         </button>
         {column.committedSearch && (
           <button
@@ -509,12 +520,14 @@ function SourceColumn({
             className="source-column-search-btn source-column-search-clear"
             onClick={onSearchClear}
             disabled={column.loading}
-            title="Clear search"
+            title={t("source.column.searchClear")}
           >
             ×
           </button>
         )}
-        {column.loading && <span className="source-column-spinner">Loading…</span>}
+        {column.loading && (
+          <span className="source-column-spinner">{t("source.column.loading")}</span>
+        )}
       </div>
       <div
         className="source-column-body"
@@ -523,7 +536,7 @@ function SourceColumn({
         }}
       >
         {column.itemIds.length === 0 ? (
-          <div className="source-column-empty">No items</div>
+          <div className="source-column-empty">{t("source.column.empty")}</div>
         ) : (
           column.itemIds.map((id) => {
             const item = column.itemMap[id];
@@ -548,7 +561,7 @@ function SourceColumn({
               sentinelRef.current = el;
             }}
           >
-            {column.loading ? "Loading…" : ""}
+            {column.loading ? t("source.column.loading") : ""}
           </div>
         )}
       </div>
@@ -573,6 +586,7 @@ function SourceRow({
   onToggleSelect,
   onOpen,
 }: SourceRowProps) {
+  const t = useT();
   const [expanded, setExpanded] = useState(false);
   const [opening, setOpening] = useState(false);
   const expandable = sectionKey === "jira" || sectionKey === "confluence";
@@ -629,7 +643,7 @@ function SourceRow({
             type="button"
             className="source-column-row-expand"
             onClick={() => setExpanded((v) => !v)}
-            title={expanded ? "Collapse" : "Show details"}
+            title={expanded ? t("source.row.collapse") : t("source.row.showDetails")}
           >
             {expanded ? "▾" : "▸"}
           </button>
@@ -642,7 +656,7 @@ function SourceRow({
                 aria-hidden
               />
             ) : (
-              "Open"
+              t("source.row.open")
             )}
           </button>
         )}
@@ -662,6 +676,7 @@ interface StatusDropdownProps {
 }
 
 function StatusDropdown({ counts, selected, onChange }: StatusDropdownProps) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
   const fullKeys = entries.map(([k]) => k);
@@ -693,10 +708,10 @@ function StatusDropdown({ counts, selected, onChange }: StatusDropdownProps) {
 
   const label =
     selectedSet == null
-      ? "All statuses"
+      ? t("source.status.all")
       : selectedSet.size === 0
-        ? "No statuses"
-        : `${selectedSet.size} selected`;
+        ? t("source.status.none")
+        : t("source.status.selected", { n: selectedSet.size });
 
   return (
     <div className="agenda-status-dropdown">
@@ -710,11 +725,11 @@ function StatusDropdown({ counts, selected, onChange }: StatusDropdownProps) {
       {open && (
         <div className="agenda-status-menu" onMouseLeave={() => setOpen(false)}>
           <div className="agenda-status-actions">
-            <button onClick={() => onChange(null)}>All</button>
-            <button onClick={() => onChange([])}>None</button>
+            <button onClick={() => onChange(null)}>{t("source.status.actionAll")}</button>
+            <button onClick={() => onChange([])}>{t("source.status.actionNone")}</button>
           </div>
           {entries.length === 0 ? (
-            <div className="agenda-status-empty">No items.</div>
+            <div className="agenda-status-empty">{t("source.status.empty")}</div>
           ) : (
             entries.map(([key, n]) => {
               const category = statusToCategory(key);

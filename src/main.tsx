@@ -1,14 +1,22 @@
+import "./tauri/api";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "@vscode/codicons/dist/codicon.css";
-import "./api";
+import "./fonts.css";
 import App from "./App";
 import { LocaleProvider } from "./i18n/LocaleContext";
+import { SettingsProvider } from "./SettingsContext";
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <LocaleProvider>
-      <App />
-    </LocaleProvider>
-  </React.StrictMode>,
-);
+// xterm measures its cell width once at open(); D2Coding must be loaded before
+// any terminal mounts, or Hangul cells are sized against the fallback font.
+document.fonts.load('13px "D2Coding"').finally(() => {
+  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+    <React.StrictMode>
+      <LocaleProvider>
+        <SettingsProvider>
+          <App />
+        </SettingsProvider>
+      </LocaleProvider>
+    </React.StrictMode>,
+  );
+});

@@ -10,7 +10,17 @@ function decodeHtmlEntities(s: string): string {
 
 export function htmlToText(s: string | null | undefined): string {
   if (!s) return "";
-  return decodeHtmlEntities(s.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+  const withNewlines = s
+    .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/li>/gi, "\n")
+    .replace(/<li\b[^>]*>/gi, "\n• ")
+    .replace(/<\/(p|div|h[1-6]|tr|blockquote|section|article|header|footer|table|ul|ol|pre)>/gi, "\n");
+  return decodeHtmlEntities(withNewlines.replace(/<[^>]+>/g, " "))
+    .replace(/[ \t\f\v]*\n[ \t\f\v]*/g, "\n")
+    .replace(/[ \t\f\v]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 export function timeAgo(iso: string | null | undefined): string {

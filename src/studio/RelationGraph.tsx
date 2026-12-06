@@ -85,7 +85,9 @@ function ResourceNode({ data }: NodeProps<Node<ResourceNodeData>>) {
 const NODE_TYPES = { resource: ResourceNode };
 
 // Only the OS window resize and the explicit fitView button re-fit the
-// viewport. Internal layout changes must not silently re-center the graph.
+// viewport. Internal layout changes (sidebar drag, editor pane drag, side
+// panel open/close, tab switches) must NOT auto-fit — that surprised users
+// by silently re-centering the graph mid-work.
 function AutoFitOnWindowResize() {
   const { fitView } = useReactFlow();
   useEffect(() => {
@@ -105,8 +107,10 @@ function AutoFitOnWindowResize() {
   return null;
 }
 
-// React Flow keeps viewport state internally across prop changes. Preserve
-// zoom/pan per agent so switching tabs does not leak one agent's view.
+// React Flow's viewport (zoom + pan) lives inside its internal store and
+// survives prop changes, so switching agents kept the previous agent's
+// zoom/pan applied to the new graph. Snapshot the viewport per agent on
+// switch and restore it on return; fitView on first visit.
 function PerAgentViewport({ agent }: { agent: string }) {
   const { getViewport, setViewport, fitView } = useReactFlow();
   const lastAgentRef = useRef<string | null>(null);

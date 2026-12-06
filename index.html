@@ -5,8 +5,62 @@
     <link rel="icon" type="image/svg+xml" href="/dripper.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Dripper</title>
+    <style>
+      #splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 28px;
+        background: #1e1e1e;
+        transition: opacity 0.35s ease;
+      }
+      #splash.hide {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #splash img {
+        width: 72px;
+        height: 72px;
+        animation: splash-pulse 1.6s ease-in-out infinite;
+      }
+      #splash .splash-bar {
+        position: relative;
+        width: 180px;
+        height: 3px;
+        border-radius: 3px;
+        background: rgba(255, 255, 255, 0.12);
+        overflow: hidden;
+      }
+      #splash .splash-bar::after {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: -40%;
+        height: 100%;
+        width: 40%;
+        border-radius: 3px;
+        background: #007acc;
+        animation: splash-slide 1.2s ease-in-out infinite;
+      }
+      @keyframes splash-slide {
+        0% { left: -40%; }
+        100% { left: 100%; }
+      }
+      @keyframes splash-pulse {
+        0%, 100% { opacity: 0.55; }
+        50% { opacity: 1; }
+      }
+    </style>
   </head>
   <body>
+    <div id="splash">
+      <img src="/dripper.svg" alt="Dripper" />
+      <div class="splash-bar"></div>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
