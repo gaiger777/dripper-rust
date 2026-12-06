@@ -263,6 +263,16 @@ pub fn register(r: &mut Registry) {
         ok(results)
     });
 
+    r.add("work:embed_response", |_app, args| async move {
+        let req_id: u64 = arg(&args, 0)?;
+        let vectors: Option<Vec<Vec<f32>>> = arg(&args, 1)?;
+        let error: Option<String> = arg(&args, 2)?;
+        crate::work::embedding::resolve(
+            req_id,
+            vectors.ok_or_else(|| error.unwrap_or_else(|| "embedding failed".into())),
+        );
+        ok(serde_json::Value::Null)
+    });
     r.add("work:backfill_embeddings", |_app, _args| async move {
         let provider = get_embedding_provider();
         let result = backfill_embeddings(&*get_store()?).await?;

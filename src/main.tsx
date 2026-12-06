@@ -1,4 +1,5 @@
 import "./tauri/api";
+import "./tauri/embedder";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "@vscode/codicons/dist/codicon.css";

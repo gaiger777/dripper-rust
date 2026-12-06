@@ -1,5 +1,10 @@
+use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+
+use tokio::sync::oneshot;
 
 use super::connectors::strip_html;
 use super::local_store::WorkLocalStore;
@@ -21,10 +26,43 @@ pub trait EmbeddingProvider: Send + Sync {
 }
 
 // Electron runs Xenova/multilingual-e5-small through @huggingface/transformers
-// (ONNX in Node). There is no ONNX runtime crate in this build, so embed()
-// fails the way Electron's does when the model can't be loaded: callers count
-// the batch as failed and vector features stay empty.
+// in Node. Here the same library runs in the webview (src/tauri/embedder.ts):
+// embed() emits a request and awaits the vectors the renderer posts back via
+// "work:embed_response". The first call may download the model, hence the
+// long timeout.
 pub struct OnnxEmbeddingProvider;
+
+type Reply = Result<Vec<Vec<f32>>, String>;
+static PENDING: LazyLock<Mutex<HashMap<u64, oneshot::Sender<Reply>>>> =
+    LazyLock::new(Default::default);
+static NEXT_REQ: AtomicU64 = AtomicU64::new(1);
+const EMBED_TIMEOUT: Duration = Duration::from_secs(600);
+
+pub fn resolve(req_id: u64, reply: Reply) {
+    if let Some(tx) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(&req_id) {
+        let _ = tx.send(reply);
+    }
+}
+
+async fn embed_in_webview(texts: Vec<String>) -> Reply {
+    let app = crate::core::app().ok_or("embedding unavailable: no window")?;
+    let req_id = NEXT_REQ.fetch_add(1, Ordering::SeqCst);
+    let (tx, rx) = oneshot::channel();
+    PENDING.lock().unwrap_or_else(|e| e.into_inner()).insert(req_id, tx);
+    crate::core::emit(
+        app,
+        "work:embed_request",
+        serde_json::json!({ "reqId": req_id, "model": EMBEDDING_MODEL, "texts": texts }),
+    );
+    match tokio::time::timeout(EMBED_TIMEOUT, rx).await {
+        Ok(Ok(reply)) => reply,
+        Ok(Err(_)) => Err("embedding request dropped".into()),
+        Err(_) => {
+            PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(&req_id);
+            Err("embedding timed out".into())
+        }
+    }
+}
 
 impl EmbeddingProvider for OnnxEmbeddingProvider {
     fn model(&self) -> &str {
@@ -39,9 +77,11 @@ impl EmbeddingProvider for OnnxEmbeddingProvider {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
-        Err(format!(
-            "local embedding model {EMBEDDING_MODEL} is not available in this build"
-        ))
+        let vectors = embed_in_webview(texts).await?;
+        if vectors.iter().any(|v| v.len() != EMBEDDING_DIMENSIONS) {
+            return Err(format!("embedding has wrong dimensions (want {EMBEDDING_DIMENSIONS})"));
+        }
+        Ok(vectors)
     }
 }
 

@@ -79,6 +79,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![core::ipc])
         .setup(|app| {
+            core::set_app(app.handle().clone());
             let menu = build_menu(app.handle())?;
             app.set_menu(menu)?;
             ipc::integrations::init_integrations();

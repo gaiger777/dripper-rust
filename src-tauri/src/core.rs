@@ -39,6 +39,16 @@ impl Registry {
 }
 
 static REGISTRY: OnceLock<Registry> = OnceLock::new();
+static APP: OnceLock<AppHandle> = OnceLock::new();
+
+pub fn set_app(app: AppHandle) {
+    let _ = APP.set(app);
+}
+
+// For background work that must reach the renderer outside a handler.
+pub fn app() -> Option<&'static AppHandle> {
+    APP.get()
+}
 
 pub fn install(r: Registry) {
     let _ = REGISTRY.set(r);

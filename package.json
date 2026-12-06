@@ -13,6 +13,7 @@
     "package": "pnpm build"
   },
   "dependencies": {
+    "@huggingface/transformers": "^3.8.1",
     "@monaco-editor/react": "^4.7.0",
     "@tauri-apps/api": "^2.0.0",
     "@vscode/codicons": "^0.0.45",
