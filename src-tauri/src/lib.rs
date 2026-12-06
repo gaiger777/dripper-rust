@@ -14,6 +14,7 @@ pub fn run_pty_daemon() -> i32 {
 fn teardown() {
     ipc::session::teardown_sessions();
     ipc::harness::shutdown_harness();
+    ipc::remote::stop_all();
 }
 
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
@@ -93,6 +94,7 @@ pub fn run() {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "quit-stop" => {
                 daemon::client::local().kill_daemon();
+                ipc::remote::stop_all();
                 app.exit(0);
             }
             "quit" => app.exit(0),
