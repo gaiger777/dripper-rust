@@ -85,6 +85,7 @@ pub fn run() {
             let menu = build_menu(app.handle())?;
             app.set_menu(menu)?;
             ipc::integrations::init_integrations();
+            ipc::maestro::init(app.handle());
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.show();
                 let _ = w.set_focus();

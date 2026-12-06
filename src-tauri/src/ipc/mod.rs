@@ -48,3 +48,26 @@ pub fn registry() -> Registry {
     integrations::register(&mut r);
     r
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    // Every channel the renderer can invoke (src/tauri/api.ts is the Electron
+    // preload verbatim) must have a handler, except ones the shim serves
+    // locally in the webview.
+    #[test]
+    fn every_renderer_channel_has_a_handler() {
+        let api = include_str!("../../../src/tauri/api.ts");
+        let re = regex::Regex::new(r#"ipcRenderer\s*\.invoke\(\s*["'`]([^"'`$]+)["'`]"#).unwrap();
+        let wanted: BTreeSet<&str> = re.captures_iter(api).map(|c| c.get(1).unwrap().as_str()).collect();
+        let local = ["export:ppt"];
+        let have: BTreeSet<&str> = super::registry().channels().into_iter().collect();
+        let missing: Vec<_> = wanted
+            .iter()
+            .filter(|c| !have.contains(*c) && !local.contains(c))
+            .collect();
+        assert!(wanted.len() > 90, "parsed only {} channels", wanted.len());
+        assert!(missing.is_empty(), "no Rust handler for: {missing:?}");
+    }
+}
