@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { PptExportArgs } from "./exportPpt";
 
 // Electron-shaped ipcRenderer on top of Tauri, so electron/preload.ts runs
@@ -167,3 +168,29 @@ void getCurrentWebview().onDragDropEvent(({ payload }) => {
     fire("dragover", target, x, y, lastPaths);
   }
 });
+
+// WebKit ignores Electron's `-webkit-app-region: drag` (App.css .titlebar), so
+// start the native window drag ourselves; the no-drag children stay clickable.
+const DRAG = ".titlebar";
+const NO_DRAG = ".titlebar-action, .titlebar-logo, button, input, select, textarea, a";
+
+document.addEventListener("mousedown", (e) => {
+  if (e.button !== 0) return;
+  const t = e.target as Element | null;
+  if (!t?.closest(DRAG) || t.closest(NO_DRAG)) return;
+  const win = getCurrentWindow();
+  if (e.detail === 2) void win.toggleMaximize();
+  else void win.startDragging();
+});
+
+// See native_dialog in src-tauri/src/lib.rs.
+function nativeDialog(kind: "alert" | "confirm", message: unknown): boolean {
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", `dripperdialog://localhost/${kind}`, false);
+  xhr.send(String(message ?? ""));
+  return xhr.responseText === "1";
+}
+window.confirm = (message?: string) => nativeDialog("confirm", message);
+window.alert = (message?: unknown) => {
+  nativeDialog("alert", message);
+};

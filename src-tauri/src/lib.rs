@@ -76,9 +76,34 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     Menu::with_items(app, &[&dripper, &edit, &view, &window])
 }
 
+// WKWebView only shows alert()/confirm() panels when the host implements them,
+// and wry does not, so confirm() silently returned false (every "delete?"
+// cancelled). The shim turns them into a synchronous XHR to this scheme; the
+// handler runs on the main thread and shows a native modal.
+fn native_dialog(
+    request: tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+    let message = String::from_utf8_lossy(request.body()).into_owned();
+    let confirm = request.uri().path() == "/confirm";
+    let result = MessageDialog::new()
+        .set_title("Dripper")
+        .set_description(&message)
+        .set_level(if confirm { MessageLevel::Warning } else { MessageLevel::Info })
+        .set_buttons(if confirm { MessageButtons::OkCancel } else { MessageButtons::Ok })
+        .show();
+    let ok = matches!(result, MessageDialogResult::Ok | MessageDialogResult::Yes);
+    tauri::http::Response::builder()
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Content-Type", "text/plain")
+        .body(if ok { b"1".to_vec() } else { b"0".to_vec() })
+        .unwrap_or_default()
+}
+
 pub fn run() {
     core::install(ipc::registry());
     let app = tauri::Builder::default()
+        .register_uri_scheme_protocol("dripperdialog", |_ctx, request| native_dialog(request))
         .invoke_handler(tauri::generate_handler![core::ipc])
         .setup(|app| {
             core::set_app(app.handle().clone());
