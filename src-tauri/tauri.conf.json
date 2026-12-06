@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Dripper",
   "version": "0.1.0",
-  "identifier": "com.gaiger.dripper",
+  "identifier": "com.gaiger.dripper.tauri",
   "build": {
     "beforeDevCommand": "pnpm dev:frontend",
     "devUrl": "http://localhost:1430",

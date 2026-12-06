@@ -91,7 +91,7 @@ fn apply_patch(cur: &AppSettings, patch: &Value) -> AppSettings {
 // same dir Tauri's app_data_dir() gives on macOS (data_dir/<identifier>).
 fn settings_path() -> PathBuf {
     dirs::data_dir()
-        .map(|d| d.join("com.gaiger.dripper"))
+        .map(|d| d.join("com.gaiger.dripper.tauri"))
         .unwrap_or_else(|| dripper_home().join("userData"))
         .join("settings.json")
 }
