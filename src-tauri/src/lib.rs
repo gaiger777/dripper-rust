@@ -13,6 +13,7 @@ pub fn run_pty_daemon() -> i32 {
 
 fn teardown() {
     ipc::session::teardown_sessions();
+    ipc::harness::shutdown_harness();
 }
 
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {

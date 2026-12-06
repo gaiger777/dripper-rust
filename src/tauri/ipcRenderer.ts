@@ -44,7 +44,24 @@ const HOLD = /^(remote-)?pty:/;
 const HOLD_MS = 10_000;
 const held = new Map<string, { at: number; payload: unknown }[]>();
 
+// harness:event is one shared channel filtered by subId, and a subscriber
+// attaches its listener only after harness:subscribe resolves — by then its
+// boot replay may already have been dispatched to the other subscribers.
+// Keep a short window of recent payloads and replay them to each new listener;
+// it ignores the subIds that aren't its own.
+const REPLAY = new Set(["harness:event"]);
+const REPLAY_MS = 5_000;
+const recent = new Map<string, { at: number; payload: unknown }[]>();
+
+function remember(channel: string, payload: unknown) {
+  const now = Date.now();
+  const q = (recent.get(channel) ?? []).filter((x) => now - x.at < REPLAY_MS);
+  q.push({ at: now, payload });
+  recent.set(channel, q);
+}
+
 void listen<{ channel: string; payload: unknown }>("ipc-event", ({ payload: m }) => {
+  if (REPLAY.has(m.channel)) remember(m.channel, m.payload);
   const set = listeners.get(m.channel);
   if (set?.size) {
     for (const l of [...set]) l({}, m.payload);
@@ -74,6 +91,10 @@ export const ipcRenderer = {
     if (q) {
       held.delete(channel);
       for (const item of q) listener({}, item.payload);
+    }
+    const now = Date.now();
+    for (const item of recent.get(channel) ?? []) {
+      if (now - item.at < REPLAY_MS) listener({}, item.payload);
     }
     return ipcRenderer;
   },
