@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="funnel" x1="512" y1="280" x2="512" y2="780" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FAFAFC"/>
+      <stop offset="0.55" stop-color="#BCBCC2"/>
+      <stop offset="1" stop-color="#6E6E76"/>
+    </linearGradient>
+    <linearGradient id="sideShade" x1="280" y1="450" x2="744" y2="450" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="0.45" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.22"/>
+    </linearGradient>
+    <radialGradient id="mouth" cx="512" cy="294" r="190" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2A2A2E"/>
+      <stop offset="0.7" stop-color="#46464A"/>
+      <stop offset="1" stop-color="#646468"/>
+    </radialGradient>
+    <linearGradient id="drop" x1="512" y1="780" x2="512" y2="880" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#D8D8DC"/>
+      <stop offset="1" stop-color="#7A7A82"/>
+    </linearGradient>
+  </defs>
+
+  <path d="M 280 300 A 232 28 0 0 0 744 300 L 568 600 L 568 720 L 456 720 L 456 600 Z" fill="url(#funnel)"/>
+  <path d="M 280 300 A 232 28 0 0 0 744 300 L 568 600 L 568 720 L 456 720 L 456 600 Z" fill="url(#sideShade)"/>
+  <ellipse cx="512" cy="300" rx="208" ry="22" fill="url(#mouth)"/>
+  <path d="M 512 760 C 552 800, 556 850, 512 870 C 468 850, 472 800, 512 760 Z" fill="url(#drop)"/>
+</svg>
