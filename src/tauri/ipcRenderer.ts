@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import type { PptExportArgs } from "./exportPpt";
 
 // Electron-shaped ipcRenderer on top of Tauri, so electron/preload.ts runs
 // unchanged as src/tauri/api.ts. Every invoke goes through one Rust command
@@ -10,11 +11,37 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Listener = (event: any, payload: any) => void;
 
+// Electron's structured clone carries ArrayBuffers; Tauri's JSON IPC turns
+// them into `{}`. Send binary as a plain byte array instead.
+function toJson(v: unknown): unknown {
+  if (v instanceof ArrayBuffer) return Array.from(new Uint8Array(v));
+  if (ArrayBuffer.isView(v)) {
+    return Array.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+  }
+  return v;
+}
+
+// Channels whose Electron main-process work runs in the webview here because
+// the library is JS-only (pptxgenjs).
+const LOCAL: Record<string, (...args: any[]) => Promise<unknown>> = {
+  "export:ppt": async (args: PptExportArgs) => {
+    const { buildPpt } = await import("./exportPpt");
+    const bytes = (await buildPpt(args).write({ outputType: "uint8array" })) as Uint8Array;
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return invoke("ipc", { channel: "export:ppt_save", args: [args.defaultFileName, btoa(bin)] });
+  },
+};
+
 const subs = new Map<string, Map<Listener, Promise<UnlistenFn>>>();
 
 export const ipcRenderer = {
   invoke(channel: string, ...args: unknown[]): Promise<any> {
-    return invoke("ipc", { channel, args });
+    const local = LOCAL[channel];
+    if (local) return local(...args);
+    return invoke("ipc", { channel, args: args.map(toJson) });
   },
   on(channel: string, listener: Listener) {
     let m = subs.get(channel);
