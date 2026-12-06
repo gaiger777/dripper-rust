@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { PptExportArgs } from "./exportPpt";
 
@@ -35,7 +35,30 @@ const LOCAL: Record<string, (...args: any[]) => Promise<unknown>> = {
   },
 };
 
-const subs = new Map<string, Map<Listener, Promise<UnlistenFn>>>();
+const listeners = new Map<string, Set<Listener>>();
+
+// A terminal subscribes only after pty:spawn resolves, but its first SIZE /
+// CLEAN_FRAME / OUTPUT can arrive before that reply. Hold unclaimed terminal
+// events and hand them over, in order, when the listener registers.
+const HOLD = /^(remote-)?pty:/;
+const HOLD_MS = 10_000;
+const held = new Map<string, { at: number; payload: unknown }[]>();
+
+void listen<{ channel: string; payload: unknown }>("ipc-event", ({ payload: m }) => {
+  const set = listeners.get(m.channel);
+  if (set?.size) {
+    for (const l of [...set]) l({}, m.payload);
+    return;
+  }
+  if (!HOLD.test(m.channel)) return;
+  const now = Date.now();
+  const q = held.get(m.channel) ?? [];
+  q.push({ at: now, payload: m.payload });
+  held.set(m.channel, q);
+  for (const [ch, items] of held) {
+    if (now - items[items.length - 1].at > HOLD_MS) held.delete(ch);
+  }
+});
 
 export const ipcRenderer = {
   invoke(channel: string, ...args: unknown[]): Promise<any> {
@@ -44,21 +67,20 @@ export const ipcRenderer = {
     return invoke("ipc", { channel, args: args.map(toJson) });
   },
   on(channel: string, listener: Listener) {
-    let m = subs.get(channel);
-    if (!m) subs.set(channel, (m = new Map()));
-    m.set(
-      listener,
-      listen(channel, (e) => listener({}, e.payload))
-    );
+    let set = listeners.get(channel);
+    if (!set) listeners.set(channel, (set = new Set()));
+    set.add(listener);
+    const q = held.get(channel);
+    if (q) {
+      held.delete(channel);
+      for (const item of q) listener({}, item.payload);
+    }
     return ipcRenderer;
   },
   off(channel: string, listener: Listener) {
-    const m = subs.get(channel);
-    const p = m?.get(listener);
-    if (!p) return ipcRenderer;
-    m!.delete(listener);
-    if (m!.size === 0) subs.delete(channel);
-    void p.then((un) => un());
+    const set = listeners.get(channel);
+    set?.delete(listener);
+    if (set && set.size === 0) listeners.delete(channel);
     return ipcRenderer;
   },
 };

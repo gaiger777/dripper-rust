@@ -19,7 +19,16 @@
         "minHeight": 500,
         "visible": true,
         "decorations": true,
-        "transparent": false
+        "transparent": false,
+        "label": "main",
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 12,
+          "y": 8
+        },
+        "backgroundColor": "#1e1e1e",
+        "dragDropEnabled": true
       }
     ],
     "security": {

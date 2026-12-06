@@ -70,8 +70,15 @@ pub fn ok<T: Serialize>(v: T) -> IpcResult {
     serde_json::to_value(v).map_err(|e| e.to_string())
 }
 
+// Every push rides one Tauri event so the renderer shim sees them in emit
+// order and can hold a terminal's first frames until its listener exists
+// (Electron's ordered IPC guaranteed that; Tauri's command replies and events
+// travel separately). See src/tauri/ipcRenderer.ts.
 pub fn emit<T: Serialize + Clone>(app: &AppHandle, channel: &str, payload: T) {
-    let _ = app.emit(channel, payload);
+    let _ = app.emit(
+        "ipc-event",
+        serde_json::json!({ "channel": channel, "payload": payload }),
+    );
 }
 
 pub fn home() -> PathBuf {
