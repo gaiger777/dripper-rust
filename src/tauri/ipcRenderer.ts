@@ -54,11 +54,17 @@ const REPLAY = new Set(["harness:event"]);
 const REPLAY_MS = 5_000;
 const recent = new Map<string, { at: number; payload: unknown }[]>();
 
+// Entries arrive in time order, so only the expired prefix is dropped: a
+// boot-replay burst of tens of thousands of events must not rescan the queue
+// on every push (that was quadratic and froze the webview for seconds).
 function remember(channel: string, payload: unknown) {
   const now = Date.now();
-  const q = (recent.get(channel) ?? []).filter((x) => now - x.at < REPLAY_MS);
+  let q = recent.get(channel);
+  if (!q) recent.set(channel, (q = []));
+  let expired = 0;
+  while (expired < q.length && now - q[expired].at >= REPLAY_MS) expired++;
+  if (expired) q.splice(0, expired);
   q.push({ at: now, payload });
-  recent.set(channel, q);
 }
 
 void listen<{ channel: string; payload: unknown }>("ipc-event", ({ payload: m }) => {
