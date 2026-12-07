@@ -289,6 +289,15 @@ impl Sub {
         (self.sink)(json!({ "subId": self.id, "ev": ev }));
     }
 
+    // One webview eval per event is what made a large project's boot replay
+    // (~11k events per subscription) stall the UI, so replay goes out per file.
+    fn send_batch(&self, evs: Vec<Value>) {
+        if evs.is_empty() || self.stopped.load(Ordering::Relaxed) {
+            return;
+        }
+        (self.sink)(json!({ "subId": self.id, "evs": evs }));
+    }
+
     fn lifecycle(&self, kind: &str, sid: &str, at: String) {
         self.send(json!({ "kind": kind, "agent": self.agent, "sessionId": sid, "at": at }));
     }
@@ -436,6 +445,7 @@ impl Sub {
         let lines: Vec<&str> = content.split('\n').filter(|l| !l.is_empty()).collect();
         let tail = &lines[lines.len().saturating_sub(REPLAY_TAIL_LINES)..];
         let ctx = self.parse_ctx(file_path);
+        let mut batch = vec![];
         for line in tail {
             for mut ev in extract_events_from_line(line, &ctx) {
                 // Boot-time replay: mark replay:true so maestro drops them. Live
@@ -448,9 +458,10 @@ impl Sub {
                     }
                     ev["replay"] = json!(true);
                 }
-                self.send(ev);
+                batch.push(ev);
             }
         }
+        self.send_batch(batch);
         let next = match lines.last() {
             Some(last) if last.starts_with(CURSOR_TURN_SENTINEL) => {
                 content_start + content.rfind(last).unwrap_or(0) as u64
@@ -753,7 +764,13 @@ mod tests {
             project_root: None,
             all_folders: false,
             stopped: Arc::new(AtomicBool::new(false)),
-            sink: Box::new(move |v| g.lock().unwrap().push(v["ev"].clone())),
+            sink: Box::new(move |v| {
+                let mut g = g.lock().unwrap();
+                match v["evs"].as_array() {
+                    Some(evs) => g.extend(evs.iter().cloned()),
+                    None => g.push(v["ev"].clone()),
+                }
+            }),
             offsets: HashMap::new(),
             session_ids: HashSet::new(),
             hot: HashMap::new(),
@@ -822,6 +839,26 @@ mod tests {
         sub.unlink(&f);
         std::fs::remove_file(&f).unwrap();
         assert_eq!(kinds(&got).last().unwrap(), "session_ended");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn prime_sends_replay_as_one_batch_per_file() {
+        let d = tmp("batch");
+        let f = d.join("s1.jsonl");
+        let lines: Vec<String> = (0..250).map(|i| user(&format!("p{i}"))).collect();
+        std::fs::write(&f, lines.join("\n") + "\n").unwrap();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let c = calls.clone();
+        let (mut sub, _) = test_sub("claude");
+        sub.sink = Box::new(move |v| c.lock().unwrap().push(v));
+        sub.prime_file(&f, true);
+        let calls = calls.lock().unwrap();
+        // session_started on its own, then the whole replayed tail in one payload.
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["ev"]["kind"], "session_started");
+        assert_eq!(calls[1]["subId"], "sub-t");
+        assert!(calls[1]["evs"].as_array().unwrap().len() >= 200);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

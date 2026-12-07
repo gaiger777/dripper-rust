@@ -40,6 +40,8 @@ export function useJobHarnessSync(
     const offs: (() => void)[] = [];
     for (const [agent, profileId] of byAgent) {
       const off = window.api.onHarnessActivity(agent, projectRoot, (ev) => {
+        // maestro drops boot-replay events; don't round-trip thousands of them.
+        if (ev.replay) return;
         if (
           ev.kind === "live" ||
           ev.kind === "user_prompt" ||

@@ -873,9 +873,12 @@ const api = {
         }
         const handler = (
           _e: Electron.IpcRendererEvent,
-          payload: { subId: string; ev: HarnessEvent }
+          payload: { subId: string; ev?: HarnessEvent; evs?: HarnessEvent[] }
         ) => {
-          if (payload.subId === id) cb(payload.ev);
+          if (payload.subId !== id) return;
+          // Boot replay arrives batched per transcript file (see harness.rs).
+          if (payload.evs) for (const ev of payload.evs) cb(ev);
+          else if (payload.ev) cb(payload.ev);
         };
         ipcRenderer.on("harness:event", handler);
         unlisten = () => {
